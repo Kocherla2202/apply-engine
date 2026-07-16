@@ -1,0 +1,62 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Profile {
+  id          Int    @id @default(autoincrement())
+  name        String
+  email       String
+  headline    String @default("")
+  skills      String @default("") // comma-separated
+  resume      String @default("") // master resume, plain text or markdown
+  preferences String @default("") // desired roles, locations, constraints
+}
+
+model Company {
+  id         Int       @id @default(autoincrement())
+  name       String
+  slug       String
+  ats        String // GREENHOUSE | LEVER | ASHBY
+  active     Boolean   @default(true)
+  lastSyncAt DateTime?
+  jobs       Job[]
+
+  @@unique([ats, slug])
+}
+
+model Job {
+  id           Int           @id @default(autoincrement())
+  companyId    Int
+  company      Company       @relation(fields: [companyId], references: [id])
+  externalId   String
+  title        String
+  location     String        @default("")
+  url          String
+  description  String        @default("")
+  postedAt     DateTime?
+  discoveredAt DateTime      @default(now())
+  matchScore   Int           @default(0)
+  applications Application[]
+
+  @@unique([companyId, externalId])
+}
+
+model Application {
+  id            Int      @id @default(autoincrement())
+  jobId         Int
+  job           Job      @relation(fields: [jobId], references: [id])
+  status        String   @default("DRAFT") // DRAFT | READY | SUBMITTED_DRY
+  resumeMd      String   @default("")
+  coverLetterMd String   @default("")
+  valueMemoMd   String   @default("")
+  prototypeMd   String   @default("")
+  receipt       String   @default("")
+  dryRun        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
