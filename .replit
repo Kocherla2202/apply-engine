@@ -1,0 +1,14 @@
+run = "npm run dev"
+entrypoint = "app/page.tsx"
+
+[nix]
+channel = "stable-24_05"
+
+[deployment]
+build = ["sh", "-c", "npx prisma generate && npm run build"]
+run = ["sh", "-c", "npx prisma db push --skip-generate && npm run start"]
+deploymentTarget = "autoscale"
+
+[[ports]]
+localPort = 3040
+externalPort = 80
