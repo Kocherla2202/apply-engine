@@ -1,5 +1,7 @@
 # GrantScout: Student Funding Finder (Claude Cowork hand-off)
 
+> **Claude: when this file is attached, start right away.** Don't summarize the file. Greet the student in one line, say that their status, income and background answers are optional, private and never printed, then ask the A2 intake questions in a single numbered message. After they answer, follow Part A from A1 to the end without waiting for more instructions.
+
 **One file. Drop it into Claude Cowork and say: "Run GrantScout for me."**
 
 GrantScout finds 75 to 100 grants, scholarships, fellowships, paid internships, funded programs, competitions and founder accelerators that one student is actually eligible for. It checks immigration and citizenship status, grade, age, location and background before listing anything. Results are sorted from closest to farthest (county and city, local hub, state, country, home country, continent, world). At the end the student gets a PDF they can download and share with friends.
