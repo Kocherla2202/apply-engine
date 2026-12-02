@@ -10,7 +10,7 @@ export const maxDuration = 120;
 // confirms the price on screen.
 export async function POST(req: Request) {
   const { studentId, scholarshipId } = await req.json().catch(() => ({}));
-  const rec = typeof studentId === "string" ? getStudent(studentId) : null;
+  const rec = typeof studentId === "string" ? await getStudent(studentId) : null;
   if (!rec) return NextResponse.json({ error: "student not found" }, { status: 404 });
   const match = rec.matches.find((m) => m.id === scholarshipId);
   if (!match) return NextResponse.json({ error: "scholarship not in your matches" }, { status: 404 });
@@ -20,6 +20,6 @@ export async function POST(req: Request) {
 
   const packet = await buildPacket(rec.profile, match);
   rec.packets.push(packet);
-  saveStudent(rec);
+  await saveStudent(rec);
   return NextResponse.json({ packet });
 }

@@ -1,0 +1,6 @@
+# AdmitLense on Netlify. Next.js is detected automatically (OpenNext adapter).
+# Secrets (ADMITLENSE_ENCRYPTION_KEY, FIRECRAWL_API_KEY, ANTHROPIC_API_KEY) are
+# set in the Netlify UI/API, never here.
+[build]
+  command = "npm run build"
+  publish = ".next"

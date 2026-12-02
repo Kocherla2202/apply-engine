@@ -3,15 +3,30 @@ import path from "node:path";
 import { decrypt, encrypt, newId } from "./crypto";
 import { EMPTY_PROFILE, SENSITIVE_FIELDS, type StudentProfile, type StudentRecord } from "./types";
 
-// Encrypted file store: one file per student, the whole record encrypted.
-// Good for a pilot on a single server. Swap for Postgres (store the same
-// ciphertext in a bytea column) before running multiple instances.
+// Encrypted student store: one record per student, the whole record encrypted
+// with lib/crypto.ts before it leaves this process.
+//
+// Backends:
+//   - Netlify Blobs when ADMITLENSE_STORAGE=blobs (production on Netlify).
+//     Strong consistency so a scan sees the record that was just created.
+//   - Local files in .data/students otherwise (development).
+// Move to a real database (Netlify DB / Postgres) when accounts arrive.
 
 const DIR = path.join(process.cwd(), ".data", "students");
+const useBlobs = () => process.env.ADMITLENSE_STORAGE === "blobs";
+
+async function blobStore() {
+  const { getStore } = await import("@netlify/blobs");
+  return getStore({ name: "students", consistency: "strong" });
+}
+
+function checkId(id: string) {
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new Error("bad id");
+  return id;
+}
 
 function file(id: string) {
-  if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new Error("bad id");
-  return path.join(DIR, `${id}.enc`);
+  return path.join(DIR, `${checkId(id)}.enc`);
 }
 
 // Drop sensitive fields unless the student consented to storing them.
@@ -31,7 +46,7 @@ export function sanitizeProfile(input: Partial<StudentProfile>): StudentProfile 
   return p;
 }
 
-export function createStudent(profile: StudentProfile): StudentRecord {
+export async function createStudent(profile: StudentProfile): Promise<StudentRecord> {
   const rec: StudentRecord = {
     id: newId(),
     createdAt: new Date().toISOString(),
@@ -40,27 +55,43 @@ export function createStudent(profile: StudentProfile): StudentRecord {
     lastScanAt: null,
     packets: [],
   };
-  saveStudent(rec);
+  await saveStudent(rec);
   return rec;
 }
 
-export function saveStudent(rec: StudentRecord) {
+export async function saveStudent(rec: StudentRecord): Promise<void> {
+  const blob = encrypt(JSON.stringify(rec));
+  if (useBlobs()) {
+    await (await blobStore()).set(checkId(rec.id), blob);
+    return;
+  }
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file(rec.id), encrypt(JSON.stringify(rec)), { mode: 0o600 });
+  fs.writeFileSync(file(rec.id), blob, { mode: 0o600 });
 }
 
-export function getStudent(id: string): StudentRecord | null {
+export async function getStudent(id: string): Promise<StudentRecord | null> {
   try {
-    const f = file(id);
-    if (!fs.existsSync(f)) return null;
-    return JSON.parse(decrypt(fs.readFileSync(f, "utf8")));
+    let blob: string | null;
+    if (useBlobs()) {
+      blob = await (await blobStore()).get(checkId(id), { type: "text" });
+    } else {
+      const f = file(id);
+      blob = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
+    }
+    return blob ? JSON.parse(decrypt(blob)) : null;
   } catch {
     return null;
   }
 }
 
-export function deleteStudent(id: string): boolean {
+export async function deleteStudent(id: string): Promise<boolean> {
   try {
+    if (useBlobs()) {
+      const store = await blobStore();
+      if ((await store.get(checkId(id))) === null) return false;
+      await store.delete(id);
+      return true;
+    }
     const f = file(id);
     if (!fs.existsSync(f)) return false;
     fs.unlinkSync(f);

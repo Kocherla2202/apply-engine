@@ -8,7 +8,7 @@ export const maxDuration = 800;
 // Server-sent events: the UI watches the hunt live.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const rec = getStudent(id);
+  const rec = await getStudent(id);
   if (!rec) return new Response("not found", { status: 404 });
 
   const enc = new TextEncoder();
@@ -22,10 +22,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           if (req.signal.aborted) return;
           if (ev.type === "match") matches.push(ev.match);
           if (ev.type === "done") {
-            const fresh = getStudent(id) ?? rec;
+            const fresh = (await getStudent(id)) ?? rec;
             fresh.matches = matches.sort((a, b) => b.score - a.score);
             fresh.lastScanAt = new Date().toISOString();
-            saveStudent(fresh);
+            await saveStudent(fresh);
           }
           send(ev);
         }

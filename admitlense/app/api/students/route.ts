@@ -10,6 +10,6 @@ export async function POST(req: Request) {
   if (!profile.firstName || !profile.state) {
     return NextResponse.json({ error: "First name and state are required" }, { status: 400 });
   }
-  const rec = createStudent(profile);
+  const rec = await createStudent(profile);
   return NextResponse.json({ id: rec.id });
 }

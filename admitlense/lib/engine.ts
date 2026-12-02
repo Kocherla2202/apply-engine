@@ -13,6 +13,9 @@ import type { Lens, Match, ScanEvent, Scholarship, StudentProfile } from "./type
 const TARGET = Number(process.env.ADMITLENSE_TARGET_MATCHES ?? 50);
 const MAX_PAGES = 150;
 const CONCURRENCY = 4;
+// Netlify caps a streaming request at 60s. Stop starting new work after this
+// budget and save what we have. Raise it where requests can run longer.
+const BUDGET_MS = Number(process.env.ADMITLENSE_SCAN_BUDGET_SECONDS ?? 50) * 1000;
 
 const squash = (s: string) =>
   s
@@ -120,13 +123,15 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
     return;
   }
 
+  const startedAt = Date.now();
+  const outOfTime = () => Date.now() - startedAt > BUDGET_MS;
   const seenUrls = new Set<string>();
   let pages = 0;
   const queue: ScanEvent[] = [];
   let finished = false;
 
   const work = pool(lenses, CONCURRENCY, async (lens) => {
-    if (found.size >= TARGET || pages >= MAX_PAGES) return;
+    if (found.size >= TARGET || pages >= MAX_PAGES || outOfTime()) return;
     queue.push({ type: "searching", lensId: lens.id, query: lens.query });
     let results;
     try {
@@ -136,7 +141,7 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
       return;
     }
     for (const page of results) {
-      if (found.size >= TARGET || pages >= MAX_PAGES) return;
+      if (found.size >= TARGET || pages >= MAX_PAGES || outOfTime()) return;
       if (seenUrls.has(page.url)) continue;
       seenUrls.add(page.url);
       pages++;
@@ -188,6 +193,8 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
     note:
       total >= TARGET
         ? `Target reached: ${total} verified matches.`
+        : outOfTime()
+        ? `${total} verified matches so far. This scan hit its time limit; rescan to keep hunting.`
         : `${total} verified matches. We never pad the list with guesses. Add parent employers, unions, activities, languages and your county to open more lenses, then rescan.`,
   };
 }

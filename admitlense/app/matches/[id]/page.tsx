@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export default async function Matches({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const rec = getStudent(id);
+  const rec = await getStudent(id);
   if (!rec) notFound();
   return (
     <main className="wrap" style={{ padding: "40px 0 80px" }}>
