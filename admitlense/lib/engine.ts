@@ -74,7 +74,6 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
   );
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEvent> {
   const live = hasFirecrawl() && hasClaude();
@@ -87,7 +86,6 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
   const lenses: Lens[] = ruleLenses(profile);
   for (const l of lenses) {
     yield { type: "lens", lens: l };
-    if (!live) await sleep(90);
   }
   if (hasClaude()) {
     yield { type: "status", message: "Thinking sideways: connecting dots across family, roots, place and passions" };
@@ -108,7 +106,6 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
   for (const m of catalogMatches) {
     found.set(keyOf(m.name, m.url), m);
     yield { type: "match", match: m };
-    if (!live) await sleep(140);
   }
 
   // 3. Live web hunt.
@@ -127,17 +124,29 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
   const outOfTime = () => Date.now() - startedAt > BUDGET_MS;
   const seenUrls = new Set<string>();
   let pages = 0;
+  // Event queue with a wake-up signal: the generator sleeps until a worker
+  // pushes an event or all work is done. No polling timers.
   const queue: ScanEvent[] = [];
   let finished = false;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  const emit = (ev: ScanEvent) => {
+    queue.push(ev);
+    notify();
+  };
 
   const work = pool(lenses, CONCURRENCY, async (lens) => {
     if (found.size >= TARGET || pages >= MAX_PAGES || outOfTime()) return;
-    queue.push({ type: "searching", lensId: lens.id, query: lens.query });
+    emit({ type: "searching", lensId: lens.id, query: lens.query });
     let results;
     try {
       results = await searchAndScrape(lens.query, 5);
     } catch (err) {
-      queue.push({ type: "rejected", url: lens.query, reason: `search failed: ${(err as Error).message.slice(0, 100)}` });
+      emit({ type: "rejected", url: lens.query, reason: `search failed: ${(err as Error).message.slice(0, 100)}` });
       return;
     }
     for (const page of results) {
@@ -145,21 +154,21 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
       if (seenUrls.has(page.url)) continue;
       seenUrls.add(page.url);
       pages++;
-      queue.push({ type: "page", url: page.url, title: page.title });
+      emit({ type: "page", url: page.url, title: page.title });
       let extracted: Extracted[] = [];
       try {
         extracted = await extractScholarships(page);
       } catch (err) {
-        queue.push({ type: "rejected", url: page.url, reason: `could not read page: ${(err as Error).message.slice(0, 80)}` });
+        emit({ type: "rejected", url: page.url, reason: `could not read page: ${(err as Error).message.slice(0, 80)}` });
         continue;
       }
       for (const e of extracted) {
         if (!e.appearsOpenOrRecurring) {
-          queue.push({ type: "rejected", url: page.url, reason: `${e.name}: closed or discontinued` });
+          emit({ type: "rejected", url: page.url, reason: `${e.name}: closed or discontinued` });
           continue;
         }
         if (!quoteIsOnPage(e.evidenceQuote, page.markdown)) {
-          queue.push({ type: "rejected", url: page.url, reason: `${e.name}: evidence not found on page, discarded` });
+          emit({ type: "rejected", url: page.url, reason: `${e.name}: evidence not found on page, discarded` });
           continue;
         }
         const s = toScholarship(e, page.url);
@@ -167,21 +176,22 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
         if (found.has(key)) continue;
         const r = scoreScholarship(s, facts);
         if (!r) {
-          queue.push({ type: "rejected", url: page.url, reason: `${e.name}: you don't meet a hard requirement` });
+          emit({ type: "rejected", url: page.url, reason: `${e.name}: you don't meet a hard requirement` });
           continue;
         }
         const m: Match = { ...s, ...r, foundVia: lens.label };
         found.set(key, m);
-        queue.push({ type: "match", match: m });
+        emit({ type: "match", match: m });
       }
     }
   }).finally(() => {
     finished = true;
+    notify();
   });
 
   while (!finished || queue.length) {
     while (queue.length) yield queue.shift()!;
-    if (!finished) await sleep(250);
+    if (!finished && !queue.length) await new Promise<void>((r) => (wake = r));
   }
   await work;
 

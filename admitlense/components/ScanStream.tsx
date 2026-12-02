@@ -20,8 +20,17 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
     const es = new EventSource(`/api/scan/${id}`);
     const push = (cls: string, text: string) => setLog((l) => [...l.slice(-160), { cls, text }]);
     let n = 0;
+    // The server sends events as fast as it finds them; we replay them at a
+    // readable pace (faster when a backlog builds up) for the radar effect.
+    const pending: ScanEvent[] = [];
     es.onmessage = (msg) => {
-      const ev = JSON.parse(msg.data) as ScanEvent;
+      pending.push(JSON.parse(msg.data) as ScanEvent);
+    };
+    const tick = setInterval(() => {
+      const burst = pending.length > 40 ? 4 : pending.length > 15 ? 2 : 1;
+      for (let k = 0; k < burst && pending.length; k++) handle(pending.shift()!);
+    }, 110);
+    function handle(ev: ScanEvent) {
       switch (ev.type) {
         case "status": push("", `› ${ev.message}`); break;
         case "lens":
@@ -38,14 +47,14 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
           setBlips((b) => [...b.slice(-40), { x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r, ai: ev.match.verified === "live_page", key: n++ }]);
           break;
         }
-        case "done": setDone({ note: ev.note, mode: ev.mode }); es.close(); break;
-        case "error": setError(ev.message); es.close(); break;
+        case "done": setDone({ note: ev.note, mode: ev.mode }); break;
+        case "error": setError(ev.message); break;
       }
-    };
+    }
     let finished = false;
     es.addEventListener("message", (msg) => { if (/"type":"(done|error)"/.test(msg.data)) finished = true; });
     es.onerror = () => { es.close(); if (!finished) setError((e) => e || "Connection lost. Refresh to rescan."); };
-    return () => es.close();
+    return () => { es.close(); clearInterval(tick); };
   }, [id]);
 
   useEffect(() => {
