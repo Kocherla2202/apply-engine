@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
 // Server-sent events: the UI watches the hunt live.
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const rec = getStudent(id);
   if (!rec) return new Response("not found", { status: 404 });
@@ -18,6 +18,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       const matches: Match[] = [];
       try {
         for await (const ev of runScan(rec.profile)) {
+          // Browser left: stop scanning so we don't burn search/AI credits.
+          if (req.signal.aborted) return;
           if (ev.type === "match") matches.push(ev.match);
           if (ev.type === "done") {
             const fresh = getStudent(id) ?? rec;
@@ -30,7 +32,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       } catch (err) {
         send({ type: "error", message: (err as Error).message });
       } finally {
-        controller.close();
+        try { controller.close(); } catch {}
       }
     },
   });

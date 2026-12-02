@@ -105,7 +105,7 @@ export default function MatchList({ id, matches, packets: initial }: { id: strin
                     <b>Your application packet</b>
                     <table><tbody>{pk.prefill.map((f) => <tr key={f.field}><td>{f.field}</td><td>{f.value}</td></tr>)}</tbody></table>
                     <div><b>Checklist</b><ul>{pk.checklist.map((c) => <li key={c}>{c}</li>)}</ul></div>
-                    <div><b>Essay outline</b><pre>{pk.essayOutline}</pre></div>
+                    <div><b>Essay outline</b><pre dangerouslySetInnerHTML={{ __html: mini(pk.essayOutline) }} /></div>
                   </div>
                 )}
               </div>
@@ -115,4 +115,13 @@ export default function MatchList({ id, matches, packets: initial }: { id: strin
       </div>
     </>
   );
+}
+
+// Tiny, safe markdown: escape everything first, then allow **bold** and _italic_.
+function mini(md: string): string {
+  return md
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|\s)_(.+?)_(?=\s|$)/g, "$1<i>$2</i>")
+    .replace(/^#{1,6}\s*(.+)$/gm, "<b>$1</b>");
 }

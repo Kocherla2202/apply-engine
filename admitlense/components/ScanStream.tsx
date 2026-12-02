@@ -15,11 +15,8 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
   const [done, setDone] = useState<{ note: string; mode: string } | null>(null);
   const [error, setError] = useState("");
   const logRef = useRef<HTMLDivElement>(null);
-  const started = useRef(false);
 
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
     const es = new EventSource(`/api/scan/${id}`);
     const push = (cls: string, text: string) => setLog((l) => [...l.slice(-160), { cls, text }]);
     let n = 0;
@@ -45,7 +42,9 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
         case "error": setError(ev.message); es.close(); break;
       }
     };
-    es.onerror = () => { es.close(); setError((e) => e || "Connection lost. Refresh to rescan."); };
+    let finished = false;
+    es.addEventListener("message", (msg) => { if (/"type":"(done|error)"/.test(msg.data)) finished = true; });
+    es.onerror = () => { es.close(); if (!finished) setError((e) => e || "Connection lost. Refresh to rescan."); };
     return () => es.close();
   }, [id]);
 
