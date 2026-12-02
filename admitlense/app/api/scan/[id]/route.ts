@@ -3,23 +3,34 @@ import { getStudent, saveStudent } from "@/lib/store";
 import type { Match } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 800;
+export const maxDuration = 60;
 
 // Server-sent events: the UI watches the hunt live.
-export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const rec = await getStudent(id);
   if (!rec) return new Response("not found", { status: 404 });
 
   const enc = new TextEncoder();
+  // Set only when the reader really goes away. (req.signal is not reliable for
+  // this on Netlify: it can fire while the browser is still listening.)
+  let cancelled = false;
+
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (obj: unknown) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      const send = (obj: unknown) => {
+        if (cancelled) return;
+        try {
+          controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+        } catch {
+          cancelled = true;
+        }
+      };
       const matches: Match[] = [];
       try {
         for await (const ev of runScan(rec.profile)) {
           // Browser left: stop scanning so we don't burn search/AI credits.
-          if (req.signal.aborted) return;
+          if (cancelled) return;
           if (ev.type === "match") matches.push(ev.match);
           if (ev.type === "done") {
             const fresh = (await getStudent(id)) ?? rec;
@@ -32,8 +43,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       } catch (err) {
         send({ type: "error", message: (err as Error).message });
       } finally {
-        try { controller.close(); } catch {}
+        try {
+          controller.close();
+        } catch {}
       }
+    },
+    cancel() {
+      cancelled = true;
     },
   });
 
@@ -41,7 +57,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     headers: {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
+      "x-accel-buffering": "no",
     },
   });
 }
