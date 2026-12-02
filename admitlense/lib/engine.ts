@@ -13,9 +13,10 @@ import type { Lens, Match, ScanEvent, Scholarship, StudentProfile } from "./type
 const TARGET = Number(process.env.ADMITLENSE_TARGET_MATCHES ?? 50);
 const MAX_PAGES = 150;
 const CONCURRENCY = 4;
-// Netlify caps a streaming request at 60s. Stop starting new work after this
-// budget and save what we have. Raise it where requests can run longer.
-const BUDGET_MS = Number(process.env.ADMITLENSE_SCAN_BUDGET_SECONDS ?? 50) * 1000;
+// Netlify ends a function request at about 30s (measured). Stop starting new
+// work after this budget and save what we have. Raise it where requests can
+// run longer (e.g. a background function).
+const BUDGET_MS = Number(process.env.ADMITLENSE_SCAN_BUDGET_SECONDS ?? 22) * 1000;
 
 const squash = (s: string) =>
   s
@@ -96,6 +97,7 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
         yield { type: "lens", lens: l };
       }
     } catch (err) {
+      console.error(`[scan] planner failed: ${(err as Error).message.slice(0, 200)}`);
       yield { type: "status", message: `Creative planner unavailable (${(err as Error).message.slice(0, 80)}). Continuing with rule lenses.` };
     }
   }

@@ -49,12 +49,16 @@ Given a student profile (no name), connect dots the student would never think of
 
 Return 15 to 20 search lenses that do NOT duplicate the obvious ones already planned (listed by the user). Each query must be something a search engine can answer. Never include the student's name, email, or street address in a query. Do not claim any specific scholarship exists; you are proposing places to look.`;
 
+// Hosts cap a request's lifetime (Netlify: about 30s), so the planner gets a
+// hard deadline and no retries. If it runs out, the scan uses rule lenses.
+const PLAN_TIMEOUT_MS = Number(process.env.ADMITLENSE_PLAN_TIMEOUT_SECONDS ?? 15) * 1000;
+
 export async function aiLenses(p: StudentProfile, existing: Lens[]): Promise<Lens[]> {
   const res = await client().messages.parse({
     model: MODEL,
     max_tokens: 16000,
     thinking: { type: "adaptive" },
-    output_config: { effort: "high", format: zodOutputFormat(PlanSchema) },
+    output_config: { effort: "medium", format: zodOutputFormat(PlanSchema) },
     system: PLAN_SYSTEM,
     messages: [
       {
@@ -62,7 +66,7 @@ export async function aiLenses(p: StudentProfile, existing: Lens[]): Promise<Len
         content: `Student profile:\n${JSON.stringify(redactedProfile(p), null, 2)}\n\nAlready planned searches (don't repeat):\n${existing.map((l) => `- ${l.query}`).join("\n")}\n\nToday's date: ${new Date().toISOString().slice(0, 10)}`,
       },
     ],
-  });
+  }, { timeout: PLAN_TIMEOUT_MS, maxRetries: 0 });
   if (res.stop_reason === "refusal" || !res.parsed_output) return [];
   return res.parsed_output.lenses.map((l, i) => ({ ...l, id: `a${i}`, source: "ai" as const }));
 }

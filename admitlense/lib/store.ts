@@ -20,6 +20,14 @@ async function blobStore() {
   return getStore({ name: "students", consistency: "strong" });
 }
 
+// Ask whether a key exists before reading it. On Netlify, a get() for a
+// missing key can hang until the function is killed (the client cancels the
+// 404 body and that stalls), so we never ask for a key we haven't seen.
+async function blobExists(store: Awaited<ReturnType<typeof blobStore>>, id: string) {
+  const { blobs } = await store.list({ prefix: id });
+  return blobs.some((b) => b.key === id);
+}
+
 function checkId(id: string) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new Error("bad id");
   return id;
@@ -73,13 +81,15 @@ export async function getStudent(id: string): Promise<StudentRecord | null> {
   try {
     let blob: string | null;
     if (useBlobs()) {
-      blob = await (await blobStore()).get(checkId(id), { type: "text" });
+      const store = await blobStore();
+      blob = (await blobExists(store, checkId(id))) ? await store.get(id, { type: "text" }) : null;
     } else {
       const f = file(id);
       blob = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
     }
     return blob ? JSON.parse(decrypt(blob)) : null;
-  } catch {
+  } catch (err) {
+    console.error(`[store] read failed: ${(err as Error).message}`);
     return null;
   }
 }
@@ -88,7 +98,7 @@ export async function deleteStudent(id: string): Promise<boolean> {
   try {
     if (useBlobs()) {
       const store = await blobStore();
-      if ((await store.get(checkId(id))) === null) return false;
+      if (!(await blobExists(store, checkId(id)))) return false;
       await store.delete(id);
       return true;
     }

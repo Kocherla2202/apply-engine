@@ -27,28 +27,41 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         }
       };
       const matches: Match[] = [];
+      const t0 = Date.now();
+      let count = 0;
+      const log = (msg: string) => console.log(`[scan] +${Date.now() - t0}ms ${msg} (events=${count})`);
+      log("start");
       try {
         for await (const ev of runScan(rec.profile)) {
           // Browser left: stop scanning so we don't burn search/AI credits.
-          if (cancelled) return;
+          if (cancelled) { log("stopping: reader gone"); return; }
           if (ev.type === "match") matches.push(ev.match);
+          count++;
           if (ev.type === "done") {
+            log("done event, saving");
             const fresh = (await getStudent(id)) ?? rec;
             fresh.matches = matches.sort((a, b) => b.score - a.score);
             fresh.lastScanAt = new Date().toISOString();
             await saveStudent(fresh);
+            log("saved");
           }
           send(ev);
         }
+        log("generator finished");
       } catch (err) {
+        log(`error: ${(err as Error).message}`);
         send({ type: "error", message: (err as Error).message });
       } finally {
         try {
           controller.close();
-        } catch {}
+          log("closed");
+        } catch (e) {
+          log(`close failed: ${(e as Error).message}`);
+        }
       }
     },
     cancel() {
+      console.log("[scan] reader cancelled");
       cancelled = true;
     },
   });
