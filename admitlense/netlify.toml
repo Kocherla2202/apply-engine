@@ -4,3 +4,8 @@
 [build]
   command = "npm run build"
   publish = ".next"
+
+# Declared explicitly so CLI/zip deploys (no framework auto-detection) still
+# get the Next.js runtime. Unpinned on purpose: Netlify keeps it current.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
