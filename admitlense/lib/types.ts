@@ -87,6 +87,18 @@ export type ScanEvent =
   | { type: "done"; total: number; mode: "live" | "demo"; note: string }
   | { type: "error"; message: string };
 
+// A scan runs in the background (up to ~15 minutes on Netlify) and writes its
+// progress here; the scan page polls it. `token` stops anyone from starting
+// the worker directly without going through /api/scan/[id] first.
+export type ScanJob = {
+  id: string; // same as the student id
+  token: string;
+  status: "queued" | "running" | "done" | "error";
+  startedAt: string;
+  updatedAt: string;
+  events: ScanEvent[];
+};
+
 export type StudentRecord = {
   id: string;
   createdAt: string;

@@ -1,76 +1,50 @@
-import { runScan } from "@/lib/engine";
-import { getStudent, saveStudent } from "@/lib/store";
-import type { Match } from "@/lib/types";
+import { NextResponse } from "next/server";
+import { queueScan, runScanJob } from "@/lib/scanjob";
+import { getScan, getStudent, saveScan } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
 
-// Server-sent events: the UI watches the hunt live.
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+// POST: join the student's scan, starting one if there is none.
+// Body {"rescan": true} replaces a finished scan with a new one.
+// On Netlify the scan runs in a background function (up to 15 minutes). In
+// development it runs inside this process.
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const rec = await getStudent(id);
-  if (!rec) return new Response("not found", { status: 404 });
+  if (!(await getStudent(id))) return NextResponse.json({ error: "not found" }, { status: 404 });
 
-  const enc = new TextEncoder();
-  // Set only when the reader really goes away. (req.signal is not reliable for
-  // this on Netlify: it can fire while the browser is still listening.)
-  let cancelled = false;
+  const body = (await req.json().catch(() => ({}))) as { rescan?: unknown };
+  const { job, fresh } = await queueScan(id, body.rescan === true);
+  if (!fresh) return NextResponse.json({ status: job.status, started: false });
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (obj: unknown) => {
-        if (cancelled) return;
-        try {
-          controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
-        } catch {
-          cancelled = true;
-        }
-      };
-      const matches: Match[] = [];
-      const t0 = Date.now();
-      let count = 0;
-      const log = (msg: string) => console.log(`[scan] +${Date.now() - t0}ms ${msg} (events=${count})`);
-      log("start");
-      try {
-        for await (const ev of runScan(rec.profile)) {
-          // Browser left: stop scanning so we don't burn search/AI credits.
-          if (cancelled) { log("stopping: reader gone"); return; }
-          if (ev.type === "match") matches.push(ev.match);
-          count++;
-          if (ev.type === "done") {
-            log("done event, saving");
-            const fresh = (await getStudent(id)) ?? rec;
-            fresh.matches = matches.sort((a, b) => b.score - a.score);
-            fresh.lastScanAt = new Date().toISOString();
-            await saveStudent(fresh);
-            log("saved");
-          }
-          send(ev);
-        }
-        log("generator finished");
-      } catch (err) {
-        log(`error: ${(err as Error).message}`);
-        send({ type: "error", message: (err as Error).message });
-      } finally {
-        try {
-          controller.close();
-          log("closed");
-        } catch (e) {
-          log(`close failed: ${(e as Error).message}`);
-        }
-      }
-    },
-    cancel() {
-      console.log("[scan] reader cancelled");
-      cancelled = true;
-    },
-  });
+  if (process.env.ADMITLENSE_STORAGE === "blobs") {
+    const origin = new URL(req.url).origin;
+    const res = await fetch(`${origin}/.netlify/functions/scan-background`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, token: job.token }),
+    }).catch((err: Error) => ({ ok: false, status: 0, statusText: err.message }));
+    if (!res.ok) {
+      console.error(`[scan] could not start background job: ${res.status} ${res.statusText}`);
+      job.status = "error";
+      job.events.push({ type: "error", message: "Could not start the scan. Please try again." });
+      job.updatedAt = new Date().toISOString();
+      await saveScan(job);
+      return NextResponse.json({ error: "could not start scan" }, { status: 502 });
+    }
+  } else {
+    void runScanJob(id, job.token);
+  }
+  return NextResponse.json({ status: "queued", started: true });
+}
 
-  return new Response(stream, {
-    headers: {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache, no-transform",
-      "x-accel-buffering": "no",
-    },
-  });
+// GET ?since=N: scan progress from event N onward. The page polls this.
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const job = await getScan(id);
+  if (!job) return NextResponse.json({ status: "none", events: [], next: 0 });
+  const since = Math.max(0, Number(new URL(req.url).searchParams.get("since")) || 0);
+  return NextResponse.json(
+    { status: job.status, events: job.events.slice(since), next: job.events.length },
+    { headers: { "cache-control": "no-store" } },
+  );
 }

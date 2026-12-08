@@ -53,7 +53,7 @@ export default function MatchList({ id, matches, packets: initial }: { id: strin
       <div className="toolbar">
         <input placeholder="Filter matches..." value={q} onChange={(e) => setQ(e.target.value)} />
         <div style={{ display: "flex", gap: 10 }}>
-          <Link href={`/scan/${id}`} className="btn-ghost">Rescan</Link>
+          <Link href={`/scan/${id}?rescan=1`} className="btn-ghost">Rescan</Link>
           <button className="btn-ghost btn-danger" onClick={wipe}>Delete my data</button>
         </div>
       </div>

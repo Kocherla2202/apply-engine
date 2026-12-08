@@ -7,7 +7,7 @@ import type { Lens, Match, ScanEvent } from "@/lib/types";
 type Line = { cls: string; text: string };
 type Blip = { x: number; y: number; ai: boolean; key: number };
 
-export default function ScanStream({ id, firstName, target }: { id: string; firstName: string; target: number }) {
+export default function ScanStream({ id, firstName, target, rescan }: { id: string; firstName: string; target: number; rescan: boolean }) {
   const [lenses, setLenses] = useState<Lens[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [log, setLog] = useState<Line[]>([]);
@@ -17,19 +17,57 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
   const logRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const es = new EventSource(`/api/scan/${id}`);
     const push = (cls: string, text: string) => setLog((l) => [...l.slice(-160), { cls, text }]);
     let n = 0;
-    // The server sends events as fast as it finds them; we replay them at a
+    let stopped = false;
+    let since = 0;
+    let failures = 0;
+    // The scan runs on the server in the background. We start it (or join the
+    // one already running), then poll for new events and replay them at a
     // readable pace (faster when a backlog builds up) for the radar effect.
     const pending: ScanEvent[] = [];
-    es.onmessage = (msg) => {
-      pending.push(JSON.parse(msg.data) as ScanEvent);
-    };
     const tick = setInterval(() => {
       const burst = pending.length > 40 ? 4 : pending.length > 15 ? 2 : 1;
       for (let k = 0; k < burst && pending.length; k++) handle(pending.shift()!);
     }, 110);
+    let poller: ReturnType<typeof setTimeout> | undefined;
+
+    async function poll() {
+      if (stopped) return;
+      try {
+        const res = await fetch(`/api/scan/${id}?since=${since}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
+        const data = (await res.json()) as { status: string; events: ScanEvent[]; next: number };
+        pending.push(...data.events);
+        since = data.next;
+        failures = 0;
+        if (data.status === "done" || data.status === "error") return;
+      } catch {
+        if (++failures >= 8) {
+          setError("Lost touch with the scan. It may still be running: refresh in a minute.");
+          return;
+        }
+      }
+      if (!stopped) poller = setTimeout(poll, 2000);
+    }
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/scan/${id}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ rescan }),
+        });
+        if (!res.ok) throw new Error();
+        // Drop ?rescan=1 so a refresh rejoins this scan instead of starting another.
+        if (rescan) window.history.replaceState(null, "", `/scan/${id}`);
+      } catch {
+        if (!stopped) setError("Could not start the scan. Refresh to try again.");
+        return;
+      }
+      poll();
+    })();
+
     function handle(ev: ScanEvent) {
       switch (ev.type) {
         case "status": push("", `› ${ev.message}`); break;
@@ -51,10 +89,12 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
         case "error": setError(ev.message); break;
       }
     }
-    let finished = false;
-    es.addEventListener("message", (msg) => { if (/"type":"(done|error)"/.test(msg.data)) finished = true; });
-    es.onerror = () => { es.close(); if (!finished) setError((e) => e || "Connection lost. Refresh to rescan."); };
-    return () => { es.close(); clearInterval(tick); };
+    return () => {
+      stopped = true;
+      clearInterval(tick);
+      clearTimeout(poller);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   useEffect(() => {
@@ -78,6 +118,11 @@ export default function ScanStream({ id, firstName, target }: { id: string; firs
           <h3>{done ? `Scan complete, ${firstName}.` : `Hunting for ${firstName}...`}</h3>
           <div className="progress"><i style={{ width: `${pct}%` }} /></div>
           <p style={{ fontSize: 13 }}>{matches.length} of {target} target · {lenses.length} lenses</p>
+          {!done && !error && (
+            <p className="note" style={{ marginTop: 10 }}>
+              A deep scan can take several minutes. It keeps running if you close this page; come back to this link anytime.
+            </p>
+          )}
           {done && (
             <>
               <p className="note" style={{ marginTop: 14 }}>{done.note}</p>

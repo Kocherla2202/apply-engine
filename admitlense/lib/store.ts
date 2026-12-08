@@ -1,31 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import { decrypt, encrypt, newId } from "./crypto";
-import { EMPTY_PROFILE, SENSITIVE_FIELDS, type StudentProfile, type StudentRecord } from "./types";
+import { EMPTY_PROFILE, SENSITIVE_FIELDS, type ScanJob, type StudentProfile, type StudentRecord } from "./types";
 
-// Encrypted student store: one record per student, the whole record encrypted
-// with lib/crypto.ts before it leaves this process.
+// Encrypted storage. Every value is encrypted with lib/crypto.ts before it
+// leaves this process. Two collections:
+//   students: one record per student (profile, matches, packets)
+//   scans:    progress of the student's current scan job
 //
 // Backends:
 //   - Netlify Blobs when ADMITLENSE_STORAGE=blobs (production on Netlify).
-//     Strong consistency so a scan sees the record that was just created.
-//   - Local files in .data/students otherwise (development).
+//     Strong consistency so a reader sees what was just written.
+//   - Local files in .data/<collection> otherwise (development).
 // Move to a real database (Netlify DB / Postgres) when accounts arrive.
 
-const DIR = path.join(process.cwd(), ".data", "students");
+type Collection = "students" | "scans";
+
 const useBlobs = () => process.env.ADMITLENSE_STORAGE === "blobs";
+const dir = (c: Collection) => path.join(process.cwd(), ".data", c);
 
-async function blobStore() {
+async function blobStore(c: Collection) {
   const { getStore } = await import("@netlify/blobs");
-  return getStore({ name: "students", consistency: "strong" });
-}
-
-// Ask whether a key exists before reading it. On Netlify, a get() for a
-// missing key can hang until the function is killed (the client cancels the
-// 404 body and that stalls), so we never ask for a key we haven't seen.
-async function blobExists(store: Awaited<ReturnType<typeof blobStore>>, id: string) {
-  const { blobs } = await store.list({ prefix: id });
-  return blobs.some((b) => b.key === id);
+  return getStore({ name: c, consistency: "strong" });
 }
 
 function checkId(id: string) {
@@ -33,8 +29,58 @@ function checkId(id: string) {
   return id;
 }
 
-function file(id: string) {
-  return path.join(DIR, `${checkId(id)}.enc`);
+const file = (c: Collection, id: string) => path.join(dir(c), `${checkId(id)}.enc`);
+
+// On Netlify, a get() for a missing key can hang until the function is
+// killed (the client cancels the 404 body and that stalls), so we list first
+// and never ask for a key that isn't there.
+async function blobExists(store: Awaited<ReturnType<typeof blobStore>>, id: string) {
+  const { blobs } = await store.list({ prefix: id });
+  return blobs.some((b) => b.key === id);
+}
+
+async function put(c: Collection, id: string, value: unknown) {
+  const blob = encrypt(JSON.stringify(value));
+  if (useBlobs()) {
+    await (await blobStore(c)).set(checkId(id), blob);
+    return;
+  }
+  fs.mkdirSync(dir(c), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file(c, id), blob, { mode: 0o600 });
+}
+
+async function get<T>(c: Collection, id: string): Promise<T | null> {
+  try {
+    let blob: string | null;
+    if (useBlobs()) {
+      const store = await blobStore(c);
+      blob = (await blobExists(store, checkId(id))) ? await store.get(id, { type: "text" }) : null;
+    } else {
+      const f = file(c, id);
+      blob = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
+    }
+    return blob ? (JSON.parse(decrypt(blob)) as T) : null;
+  } catch (err) {
+    console.error(`[store] ${c} read failed: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+async function remove(c: Collection, id: string): Promise<boolean> {
+  try {
+    if (useBlobs()) {
+      const store = await blobStore(c);
+      if (!(await blobExists(store, checkId(id)))) return false;
+      await store.delete(id);
+      return true;
+    }
+    const f = file(c, id);
+    if (!fs.existsSync(f)) return false;
+    fs.unlinkSync(f);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Drop sensitive fields unless the student consented to storing them.
@@ -67,46 +113,16 @@ export async function createStudent(profile: StudentProfile): Promise<StudentRec
   return rec;
 }
 
-export async function saveStudent(rec: StudentRecord): Promise<void> {
-  const blob = encrypt(JSON.stringify(rec));
-  if (useBlobs()) {
-    await (await blobStore()).set(checkId(rec.id), blob);
-    return;
-  }
-  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file(rec.id), blob, { mode: 0o600 });
-}
+export const saveStudent = (rec: StudentRecord) => put("students", rec.id, rec);
+export const getStudent = (id: string) => get<StudentRecord>("students", id);
 
-export async function getStudent(id: string): Promise<StudentRecord | null> {
-  try {
-    let blob: string | null;
-    if (useBlobs()) {
-      const store = await blobStore();
-      blob = (await blobExists(store, checkId(id))) ? await store.get(id, { type: "text" }) : null;
-    } else {
-      const f = file(id);
-      blob = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
-    }
-    return blob ? JSON.parse(decrypt(blob)) : null;
-  } catch (err) {
-    console.error(`[store] read failed: ${(err as Error).message}`);
-    return null;
-  }
-}
-
+// "Delete my data" removes the student and any scan progress.
 export async function deleteStudent(id: string): Promise<boolean> {
-  try {
-    if (useBlobs()) {
-      const store = await blobStore();
-      if (!(await blobExists(store, checkId(id)))) return false;
-      await store.delete(id);
-      return true;
-    }
-    const f = file(id);
-    if (!fs.existsSync(f)) return false;
-    fs.unlinkSync(f);
-    return true;
-  } catch {
-    return false;
-  }
+  const ok = await remove("students", id);
+  await remove("scans", id);
+  return ok;
 }
+
+export const saveScan = (job: ScanJob) => put("scans", job.id, job);
+export const getScan = (id: string) => get<ScanJob>("scans", id);
+export const deleteScan = (id: string) => remove("scans", id);

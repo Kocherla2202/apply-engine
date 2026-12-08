@@ -21,7 +21,9 @@ function loadKey(): Buffer {
     cachedKey = key;
     return key;
   }
-  if (process.env.NODE_ENV === "production") {
+  // Never fall back to a throwaway key on a real deployment: Netlify functions
+  // don't always run with NODE_ENV=production, so check the storage mode too.
+  if (process.env.NODE_ENV === "production" || process.env.ADMITLENSE_STORAGE === "blobs" || process.env.NETLIFY) {
     throw new Error("ADMITLENSE_ENCRYPTION_KEY is required in production. Generate one with: npm run keygen");
   }
   const keyFile = path.join(DATA_DIR, "dev.key");

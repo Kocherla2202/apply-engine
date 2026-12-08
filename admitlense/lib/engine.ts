@@ -11,12 +11,16 @@ import type { Lens, Match, ScanEvent, Scholarship, StudentProfile } from "./type
 // meets, and stop at the target. Emits events so the UI can show the hunt live.
 
 const TARGET = Number(process.env.ADMITLENSE_TARGET_MATCHES ?? 50);
-const MAX_PAGES = 150;
+const MAX_PAGES = Number(process.env.ADMITLENSE_MAX_PAGES ?? 150);
 const CONCURRENCY = 4;
-// Netlify ends a function request at about 30s (measured). Stop starting new
-// work after this budget and save what we have. Raise it where requests can
-// run longer (e.g. a background function).
-const BUDGET_MS = Number(process.env.ADMITLENSE_SCAN_BUDGET_SECONDS ?? 22) * 1000;
+
+export type ScanOptions = {
+  // Stop starting new work after this long and save what we have. A Netlify
+  // background function lives 15 minutes, so the default leaves room to save.
+  budgetMs?: number;
+  // Deadline for the AI planner call.
+  planTimeoutMs?: number;
+};
 
 const squash = (s: string) =>
   s
@@ -76,7 +80,9 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
 }
 
 
-export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEvent> {
+export async function* runScan(profile: StudentProfile, opts: ScanOptions = {}): AsyncGenerator<ScanEvent> {
+  const BUDGET_MS = opts.budgetMs ?? Number(process.env.ADMITLENSE_SCAN_BUDGET_SECONDS ?? 780) * 1000;
+  const startedAt = Date.now(); // budget counts the planner too
   const live = hasFirecrawl() && hasClaude();
   const found = new Map<string, Match>();
   const facts = studentFacts(profile);
@@ -91,7 +97,7 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
   if (hasClaude()) {
     yield { type: "status", message: "Thinking sideways: connecting dots across family, roots, place and passions" };
     try {
-      const extra = await aiLenses(profile, lenses);
+      const extra = await aiLenses(profile, lenses, opts.planTimeoutMs);
       for (const l of extra) {
         lenses.push(l);
         yield { type: "lens", lens: l };
@@ -122,7 +128,6 @@ export async function* runScan(profile: StudentProfile): AsyncGenerator<ScanEven
     return;
   }
 
-  const startedAt = Date.now();
   const outOfTime = () => Date.now() - startedAt > BUDGET_MS;
   const seenUrls = new Set<string>();
   let pages = 0;
